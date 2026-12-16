@@ -1,0 +1,59 @@
+# 用已发布的镜像运行 catbus（与 compose.yaml 的区别：不 build，直接拉 ghcr.io/ldxw/catbus）。
+# 登录态保存在当前目录的 ./data 里，下载的文件落在当前目录的 downloads/。
+#
+#   docker compose -f compose.image.yaml pull
+#   docker compose -f compose.image.yaml run --rm catbus bilibili auth login          # 二维码画在终端里，也存到 ./data/cache/bilibili/qrcode.png
+#   docker compose -f compose.image.yaml run --rm catbus bilibili item search 猫 --limit 20
+#   docker compose -f compose.image.yaml run --rm catbus xhs item download "<笔记 URL>"   # 文件写到 ./downloads
+#   docker compose -f compose.image.yaml run --rm -T catbus weibo auth login --cookie - < weibo-cookie.txt   # cookie 从 stdin 读取
+#
+# 下面的可选功能都先注释掉了，有需要时去掉对应行的 # 即可。
+
+x-catbus: &catbus
+  # 默认从 GHCR 拉最新版。
+  image: ghcr.io/ldxw/catbus:latest
+  # 固定版本：注释掉上面那行 image，启用下面这行（版本号看 package.json / git tag，例如 v0.3.0）。
+  # image: ghcr.io/ldxw/catbus:v0.3.0
+  # 阿里云 ACR 镜像：注释掉上面那行 image，启用下面这行，并替换成自己的 registry 与命名空间。
+  # image: <ALIYUN_REGISTRY>/<ALIYUN_NAMESPACE>/catbus:latest
+  volumes:
+    - ./data:/data
+    - ./downloads:/work
+  # 自定义网段：启用下面两行，并同时启用文件底部的 networks 定义。
+  # 服务跑在 bridge 网络 catbus 里，固定网段 172.30.0.0/24（与常见默认网段 172.17–172.29 错开），
+  # 和别的 compose 项目、宿主机网络互不干扰；想换网段改底部的 subnet 即可。
+  # networks:
+  #   - catbus
+
+services:
+  catbus:
+    <<: *catbus
+    stdin_open: true
+    tty: true
+    # 用 .env 文件给 compose 提供变量（例如自定义镜像标签、监听参数）：启用下面这行。
+    # env_file: .env
+
+  # 代理：catbus 不读取 HTTP(S)_PROXY，用下面这条命令把代理写进 ./data/config.toml：
+  #   docker compose -f compose.image.yaml run --rm catbus config set proxy http://host.docker.internal:7890
+  # 也可以直接挂载 / 预置 ./data/config.toml（里面写 proxy = "..."）。
+
+  # 长时间监听直播弹幕，追加写到 ./downloads/live.jsonl（每行一个 Event）。
+  # 启用方式：去掉下面这个服务块的注释，然后
+  #   ROOM=<直播间> docker compose -f compose.image.yaml --profile listen up live-listen
+  #   ROOM=<直播间> PLATFORM=douyin DURATION=2h docker compose -f compose.image.yaml --profile listen up live-listen
+  # live-listen:
+  #   <<: *catbus
+  #   profiles: [listen]
+  #   environment:
+  #     PLATFORM: ${PLATFORM:-bilibili}
+  #     ROOM: ${ROOM:-}
+  #     DURATION: ${DURATION:-1h}
+  #   entrypoint: ['sh', '-c', 'exec catbus "$$PLATFORM" live listen "$${ROOM:?请设置 ROOM=<直播间>}" --duration "$$DURATION" -q >> /work/live.jsonl']
+
+# 自定义网段：启用下面整段，并同时启用 x-catbus 里的 networks 引用。
+# networks:
+#   catbus:
+#     driver: bridge
+#     ipam:
+#       config:
+#         - subnet: 172.30.0.0/24
