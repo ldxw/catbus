@@ -6,6 +6,8 @@
 #   docker compose -f compose.image.yaml run --rm catbus bilibili item search 猫 --limit 20
 #   docker compose -f compose.image.yaml run --rm catbus xhs item download "<笔记 URL>"   # 文件写到 ./downloads
 #   docker compose -f compose.image.yaml run --rm -T catbus weibo auth login --cookie - < weibo-cookie.txt   # cookie 从 stdin 读取
+#   docker compose -f compose.image.yaml run --rm catbus doctor                       # 环境自检
+#   docker compose -f compose.image.yaml run --rm catbus tui                          # 终端界面（需要交互式终端）
 #
 # 下面的可选功能都先注释掉了，有需要时去掉对应行的 # 即可。
 
@@ -19,6 +21,13 @@ x-catbus: &catbus
   volumes:
     - ./data:/data
     - ./downloads:/work
+  # 时区：镜像默认 Asia/Shanghai，要别的时区时启用下面两行。
+  # environment:
+  #   TZ: ${TZ:-Asia/Shanghai}
+  # 访问宿主机上的服务（代理、qBittorrent）：Linux 上需要启用下面一行，容器里才能解析 host.docker.internal
+  # （Docker Desktop 自带，不用加）。见底部「代理」和 catbus 服务的 qBittorrent 说明。
+  # extra_hosts:
+  #   - host.docker.internal:host-gateway
   # 自定义网段：启用下面两行，并同时启用文件底部的 networks 定义。
   # 服务跑在 bridge 网络 catbus 里，固定网段 172.30.0.0/24（与常见默认网段 172.17–172.29 错开），
   # 和别的 compose 项目、宿主机网络互不干扰；想换网段改底部的 subnet 即可。
@@ -32,10 +41,50 @@ services:
     tty: true
     # 用 .env 文件给 compose 提供变量（例如自定义镜像标签、监听参数）：启用下面这行。
     # env_file: .env
+    # Linux 上让 ./data、./downloads 里的文件归自己所有（默认 root 运行会写成 root:root）：
+    # 在命令行加 --user "$(id -u):$(id -g)"，不用写在这里：
+    #   docker compose -f compose.image.yaml run --rm --user "$(id -u):$(id -g)" catbus ...
+    # M-Team 推送 qBittorrent（item download --qbit）：启用下面两行；Linux 上还要启用 x-catbus 的 extra_hosts。
+    # environment:
+    #   CATBUS_MTEAM_QBIT_URL: http://host.docker.internal:25254
 
-  # 代理：catbus 不读取 HTTP(S)_PROXY，用下面这条命令把代理写进 ./data/config.toml：
+  # 本地 WebUI（`catbus web`，见 AGENTS.md 7.9）：搜索、详情、评论、下载、订阅都在浏览器里。
+  # 容器内监听 0.0.0.0，会自动启用访问令牌；带 token 的完整地址在启动日志里：
+  #   docker compose -f compose.image.yaml --profile web up -d web
+  #   docker compose -f compose.image.yaml logs web          # 找 url 里带 ?token= 的地址
+  # 只映射到宿主机的 127.0.0.1（端口默认 5174，可用 WEB_PORT 改），不对外网开放。
+  # 演示模式（只用演示数据、不碰真实账号）：在 command 末尾加 '--demo'。
+  # web:
+  #   <<: *catbus
+  #   profiles: [web]
+  #   init: true
+  #   restart: unless-stopped
+  #   ports:
+  #     - "127.0.0.1:${WEB_PORT:-5174}:5174"
+  #   command: ['web', '--headless', '--host', '0.0.0.0', '--port', '5174']
+
+  # 代理（用宿主机上的代理）：catbus 不读取 HTTP(S)_PROXY，用下面这条命令把代理写进 ./data/config.toml：
   #   docker compose -f compose.image.yaml run --rm catbus config set proxy http://host.docker.internal:7890
   # 也可以直接挂载 / 预置 ./data/config.toml（里面写 proxy = "..."）。
+  # Linux 上要先启用 x-catbus 的 extra_hosts，host.docker.internal 才解析得到。
+  # 按平台设置代理：config set <platform>.proxy <url>，例如 config set xhs.proxy socks5://host.docker.internal:1080。
+  # 代理连不上或超时：config set timeout 60 调大单次请求超时（秒）。
+  #
+  # 代理（容器内自带一个代理，不依赖宿主机）：启用下面这个服务块，把自己的代理配置放进 ./proxy
+  # （mihomo / clash 的 config.yaml，监听 7890），再把 catbus 的代理指向它：
+  #   docker compose -f compose.image.yaml run --rm catbus config set proxy http://proxy:7890
+  # proxy:
+  #   image: metacubex/mihomo:latest
+  #   profiles: [proxy]
+  #   restart: unless-stopped
+  #   volumes:
+  #     - ./proxy:/root/.config/mihomo
+  #   # 启用了 x-catbus 的自定义网段时，这里也要加上同一个网络，catbus 才能按名字访问 proxy：
+  #   # networks:
+  #   #   - catbus
+  #   # 需要从宿主机用代理时再打开端口映射：
+  #   # ports:
+  #   #   - "127.0.0.1:7890:7890"
 
   # 长时间监听直播弹幕，追加写到 ./downloads/live.jsonl（每行一个 Event）。
   # 启用方式：去掉下面这个服务块的注释，然后
@@ -49,6 +98,10 @@ services:
   #     ROOM: ${ROOM:-}
   #     DURATION: ${DURATION:-1h}
   #   entrypoint: ['sh', '-c', 'exec catbus "$$PLATFORM" live listen "$${ROOM:?请设置 ROOM=<直播间>}" --duration "$$DURATION" -q >> /work/live.jsonl']
+
+  # 终端界面 `catbus tui` 不需要单独的服务：catbus 服务已经打开 stdin_open / tty，直接运行
+  #   docker compose -f compose.image.yaml run --rm catbus tui
+  # 窗口至少 80×24；终端配色可用环境变量 CATBUS_TUI_THEME=light|dark、CATBUS_TUI_ASCII=1 调整。
 
 # 自定义网段：启用下面整段，并同时启用 x-catbus 里的 networks 引用。
 # networks:
